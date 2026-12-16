@@ -1,27 +1,101 @@
+import logging
+
 from google import genai
-from config import GEMINI_API_KEY, GEMINI_MODEL, MAX_MEMORY_MESSAGES
+from google.genai import types
+
+from config import (
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
+    MAX_MEMORY_MESSAGES,
+)
+
+
+log = logging.getLogger("roshni.ai")
+
+
+SYSTEM_INSTRUCTION = (
+    "You are Roshni, a friendly and respectful AI assistant in a Telegram group. "
+    "Be natural, helpful, concise, and conversational. "
+    "Reply in the same language as the user, including Hindi, Hinglish, or English. "
+    "Do not claim to be human. "
+    "Do not repeatedly ask personal questions. "
+    "Respect boundaries and avoid spam. "
+    "Keep replies suitable for a general audience."
+)
+
 
 class AIEngine:
     def __init__(self):
-        self.client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+        self.client = None
+
+        if GEMINI_API_KEY:
+            self.client = genai.Client(
+                api_key=GEMINI_API_KEY
+            )
+
+        self.model = GEMINI_MODEL
+        self.memory_limit = max(1, int(MAX_MEMORY_MESSAGES))
 
     async def reply(self, display_name, user_text, history):
         if not self.client:
-            return "अभी मेरा AI Brain configure नहीं हुआ है। Owner से GEMINI_API_KEY सेट करने को कहो।"
-        transcript = []
-        for item in history[-MAX_MEMORY_MESSAGES:]:
-            role = "model" if item["role"] == "assistant" else "user"
-            transcript.append({"role": role, "parts": [{"text": item["content"]}]})
-        prompt = (
-            "You are Roshni, a friendly and respectful AI assistant in a Telegram group. "
-            "Be natural, concise, warm, and conversational. Reply in the language used by "
-            "the person (Hindi/Hinglish/English). Do not claim to be human. Do not repeatedly "
-            "ask personal questions. Respect boundaries and do not spam. "
-            f"The Telegram user's display name is {display_name}. "
-            f"Respond to this message: {user_text}"
-        )
-        response = await self.client.aio.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=transcript + [{"role": "user", "parts": [{"text": prompt}]}],
-        )
-        return (response.text or "").strip()[:3500] or "अरे, एक बार फिर बोलो 😊"
+            return (
+                "My AI is not configured yet. "
+                "Please ask the bot owner to set GEMINI_API_KEY."
+            )
+
+        try:
+            contents = []
+
+            for item in (history or [])[-self.memory_limit:]:
+                role = item.get("role")
+                content = item.get("content")
+
+                if role not in ("user", "assistant") or not content:
+                    continue
+
+                contents.append(
+                    types.Content(
+                        role="model" if role == "assistant" else "user",
+                        parts=[
+                            types.Part(text=str(content))
+                        ],
+                    )
+                )
+
+            prompt = (
+                f"The Telegram user's display name is {display_name}.\n"
+                "Respond naturally to the following message.\n\n"
+                f"Message: {user_text}"
+            )
+
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part(text=prompt)],
+                )
+            )
+
+            response = await self.client.aio.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    temperature=0.8,
+                    max_output_tokens=700,
+                ),
+            )
+
+            answer = (response.text or "").strip()
+
+            if not answer:
+                return "I could not generate a reply. Please try again."
+
+            return answer[:3500]
+
+        except Exception:
+            log.exception("Gemini response generation failed")
+
+            return (
+                "Sorry, I am having trouble generating a response right now. "
+                "Please try again in a moment."
+            )
