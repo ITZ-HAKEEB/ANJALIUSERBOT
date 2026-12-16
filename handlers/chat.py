@@ -1,113 +1,154 @@
+import logging
+
 from pyrogram import filters
 from pyrogram.handlers import MessageHandler
 
-from config import CHAT_COOLDOWN, OWNER_ID
+from config import CHAT_COOLDOWN
 from core.identity import addressed_to_bot
 from core.rate_limit import allowed
 
 
-try:
-    OWNER_ID = int(OWNER_ID)
-except (TypeError, ValueError):
-    OWNER_ID = 0
+log = logging.getLogger("roshni.chat")
 
 
 def register_chat(app):
 
     async def on_message(client, message):
-        if not message.from_user:
-            return
+        try:
+            # Ignore messages without a valid sender.
+            if not message.from_user:
+                return
 
-        if message.from_user.is_bot:
-            return
+            # Ignore messages sent by bots.
+            if message.from_user.is_bot:
+                return
 
-        if message.from_user.id == OWNER_ID:
-            return
+            # Ignore messages sent by ROSHNI itself.
+            me = getattr(app, "me", None)
 
-        if not message.text:
-            return
+            if me is None:
+                me = await client.get_me()
+                app.me = me
 
-        if message.chat.type not in ("group", "supergroup"):
-            return
+            if message.from_user.id == me.id:
+                return
 
-        # Check whether AI is enabled in this group.
-        if not await app.db.is_enabled(message.chat.id):
-            return
+            if not message.text:
+                return
 
-        alias = await app.db.get_alias()
+            if message.chat.type not in ("group", "supergroup"):
+                return
 
-        me = app.me or await client.get_me()
+            log.info(
+                "Group message received: chat=%s user=%s",
+                message.chat.id,
+                message.from_user.id,
+            )
 
-        # Correctly detect a direct mention of this bot.
-        mentioned_user = message.mentioned
-        mentioned = bool(
-            mentioned_user and mentioned_user.id == me.id
-        )
+            # Check whether AI is enabled in this group.
+            if not await app.db.is_enabled(message.chat.id):
+                log.info(
+                    "AI is disabled in chat %s",
+                    message.chat.id,
+                )
+                return
 
-        # Detect replies to this bot.
-        replied = bool(
-            message.reply_to_message
-            and message.reply_to_message.from_user
-            and message.reply_to_message.from_user.id == me.id
-        )
+            # Load the custom bot alias.
+            alias = await app.db.get_alias()
 
-        # Detect messages using the configured bot name.
-        called = addressed_to_bot(
-            message.text,
-            me,
-            alias
-        )
+            # Detect replies to ROSHNI.
+            replied = bool(
+                message.reply_to_message
+                and message.reply_to_message.from_user
+                and message.reply_to_message.from_user.id == me.id
+            )
 
-        if not (mentioned or replied or called):
-            return
+            # Detect messages containing the bot's name or alias.
+            called = addressed_to_bot(
+                message.text,
+                me,
+                alias,
+            )
 
-        # Apply per-user cooldown.
-        if not allowed(
-            (message.chat.id, message.from_user.id),
-            CHAT_COOLDOWN
-        ):
-            return
+            # Only answer when directly addressed.
+            if not (replied or called):
+                log.debug(
+                    "Message was not addressed to ROSHNI: %s",
+                    message.text[:100],
+                )
+                return
 
-        name = message.from_user.first_name or "Friend"
+            # Apply per-user cooldown.
+            if not allowed(
+                (message.chat.id, message.from_user.id),
+                CHAT_COOLDOWN,
+            ):
+                log.info(
+                    "Chat cooldown active for user %s",
+                    message.from_user.id,
+                )
+                return
 
-        history = await app.db.get_history(
-            message.chat.id,
-            message.from_user.id
-        )
+            display_name = (
+                message.from_user.first_name or "Friend"
+            )
 
-        answer = await app.ai.reply(
-            name,
-            message.text,
-            history
-        )
+            # Load conversation history.
+            history = await app.db.get_history(
+                message.chat.id,
+                message.from_user.id,
+            )
 
-        if not answer:
-            answer = "Sorry, I could not generate a response. Please try again."
+            # Generate AI response.
+            answer = await app.ai.reply(
+                display_name,
+                message.text,
+                history,
+            )
 
-        await app.db.add_message(
-            message.chat.id,
-            message.from_user.id,
-            "user",
-            message.text
-        )
+            if not answer:
+                answer = "Sorry, I could not generate a response. Please try again."
 
-        await app.db.add_message(
-            message.chat.id,
-            message.from_user.id,
-            "assistant",
-            answer
-        )
+            # Send the response.
+            await message.reply_text(
+                answer,
+                reply_to_message_id=message.id,
+            )
 
-        await message.reply_text(
-            answer,
-            reply_to_message_id=message.id
-        )
+            # Save conversation after successfully sending the reply.
+            await app.db.add_message(
+                message.chat.id,
+                message.from_user.id,
+                "user",
+                message.text,
+            )
+
+            await app.db.add_message(
+                message.chat.id,
+                message.from_user.id,
+                "assistant",
+                answer,
+            )
+
+            log.info(
+                "AI response sent successfully: chat=%s user=%s",
+                message.chat.id,
+                message.from_user.id,
+            )
+
+        except Exception:
+            log.exception(
+                "ROSHNI chat handler failed in chat %s",
+                getattr(message.chat, "id", "unknown"),
+            )
 
     app.add_handler(
         MessageHandler(
             on_message,
             filters.text
             & filters.group
-            & ~filters.regex(r"^/")
+            & ~filters.regex(r"^/"),
         )
     )
+
+    log.info("ROSHNI chat handler registered successfully.")
