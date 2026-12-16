@@ -1,0 +1,15 @@
+{
+  "name": "roshni-userbot",
+  "description": "ROSHNI Telegram AI userbot",
+  "repository": "https://github.com/ITZ-HAKEEB/ROSHNI-USERBOT",
+  "keywords": ["telegram", "userbot", "ai"],
+  "env": {
+    "API_ID": {"description": "Telegram API ID from my.telegram.org", "required": true},
+    "API_HASH": {"description": "Telegram API Hash", "required": true},
+    "SESSION_STRING": {"description": "Private user session string. Never share it.", "required": true},
+    "OWNER_ID": {"description": "Your numeric Telegram user ID", "required": true},
+    "GEMINI_API_KEY": {"description": "Google Gemini API key", "required": true},
+    "MONGO_URL": {"description": "MongoDB connection URI", "required": true}
+  },
+  "formation": {"worker": {"quantity": 1, "size": "basic"}}
+}
